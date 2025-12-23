@@ -1,0 +1,1097 @@
+{
+  "name": "MVP-ML-Feature-Copilot-CLEAN",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ml-feature-copilot-v03",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-1",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        112,
+        304
+      ],
+      "webhookId": "ml-copilot-v03",
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.item.json.body || {};\nconst requestText = body.request_text;\nconst requester = body.requester;\n\n// Helper function to handle boolean values from various sources\n// PowerShell sends \"True\"/\"False\" (uppercase), JSON sends true/false (lowercase)\nfunction parseBoolean(value) {\n  if (typeof value === 'boolean') return value;\n  if (typeof value === 'string') {\n    const lower = value.toLowerCase();\n    return lower === 'true' || lower === '1' || lower === 'yes';\n  }\n  if (typeof value === 'number') return value === 1;\n  return false;\n}\n\nconst approveTasks = parseBoolean(body.approve_tasks);\nconst publishDataPlan = parseBoolean(body.publish_data_plan);\nconst publishExperimentPlan = parseBoolean(body.publish_experiment_plan);\n\n// Debug log\nconsole.log('Parsed flags:', { approveTasks, publishDataPlan, publishExperimentPlan });\nconsole.log('Raw input:', { approve_tasks: body.approve_tasks, publish_data_plan: body.publish_data_plan, publish_experiment_plan: body.publish_experiment_plan });\n\nif (!requestText || typeof requestText !== 'string' || requestText.trim() === '') {\n  return { json: { error: 'Missing or invalid request_text', statusCode: 400 } };\n}\n\nreturn { \n  json: { \n    request_text: requestText, \n    requester: requester || 'Anonymous', \n    approve_tasks: approveTasks, \n    publish_data_plan: publishDataPlan, \n    publish_experiment_plan: publishExperimentPlan, \n    statusCode: 200 \n  } \n};"
+      },
+      "id": "validate-1",
+      "name": "Validate Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        304,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "err",
+              "leftValue": "={{ $json.statusCode }}",
+              "operator": {
+                "operation": "equals",
+                "type": "number"
+              },
+              "rightValue": 400
+            }
+          ],
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "strict"
+          }
+        },
+        "options": {}
+      },
+      "id": "check-1",
+      "name": "Check for Error",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        512,
+        304
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"error\": $json.error, \"success\": false } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "err-resp",
+      "name": "Error Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        704,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer sk-d9c3139ab0a84681a44f52d9f8d15b2c"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"model\": \"deepseek-chat\", \"messages\": [ { \"role\": \"system\", \"content\": \"You are an experienced product analyst. Analyze the feature request and generate a structured brief. Return ONLY a valid JSON object (no markdown) with: title, summary, business_value, user_story, acceptance_criteria (array), technical_considerations, estimated_complexity, priority, stakeholders (array), dependencies (array), success_metrics (array)\" }, { \"role\": \"user\", \"content\": $json.request_text } ], \"temperature\": 0.7, \"response_format\": { \"type\": \"json_object\" } } }}",
+        "options": {}
+      },
+      "id": "deepseek-1",
+      "name": "DeepSeek LLM",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        704,
+        400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.item.json;\nconst validateInput = $('Validate Input').first().json;\n\n// Check if there was an error from DeepSeek\nif (response.error) {\n  throw new Error('DeepSeek API error: ' + (response.error.message || JSON.stringify(response.error)));\n}\n\ntry {\n  const raw = response.choices?.[0]?.message?.content ?? '';\n  if (!raw) {\n    throw new Error('Empty response from DeepSeek');\n  }\n  let cleaned = raw.trim().replace(/^```(?:json)?\\s*/i, '').replace(/```$/i, '').trim();\n  const start = cleaned.indexOf('{');\n  const end = cleaned.lastIndexOf('}');\n  if (start !== -1 && end !== -1 && end > start) cleaned = cleaned.slice(start, end + 1);\n  const brief = JSON.parse(cleaned);\n  const required = ['title', 'summary', 'business_value', 'user_story', 'acceptance_criteria'];\n  const missing = required.filter(f => !brief?.[f]);\n  if (missing.length > 0) throw new Error(`Missing fields: ${missing.join(', ')}`);\n  return [{ json: { brief, requester: validateInput.requester, approve_tasks: validateInput.approve_tasks, publish_data_plan: validateInput.publish_data_plan, publish_experiment_plan: validateInput.publish_experiment_plan } }];\n} catch (error) {\n  throw new Error('Failed to parse DeepSeek response: ' + error.message);\n}"
+      },
+      "id": "parse-1",
+      "name": "Parse DeepSeek Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://richi123zambrano.atlassian.net/wiki/rest/api/content",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic cmljaGkxMjN6YW1icmFub0BnbWFpbC5jb206QVRBVFQzeEZmR0YwWGk0R1hza25zQWRfRHgtclRZOVQwaFhHRndGM0FSN1hmM3RtamVnMDRUY2JNRzlseFNSdGdyNmJoNnNiZ1NLZ0VzeE1ONlJLOThkb2ZJNXlvNUNVRmlEUTczdHl2V3lqdlZhZzZQMFRKZmVFYjc1SjBpUzBUdU54YVZoVlpvelRnVXhIUUZqUG42eTAzMHAtd2hQM1lkdnEwbndXeDB5Um1aaFZYR0RrdlNBPTc2OTg0NTU2"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"type\": \"page\",\n  \"title\": \"Feature Brief: \" + ($json.brief?.title || 'Untitled'),\n  \"space\": { \"key\": \"PF\" },\n  \"body\": {\n    \"storage\": {\n      \"value\": \"<h2>Summary</h2><p>\" + ($json.brief?.summary || 'N/A') + \"</p><h2>Business Value</h2><p>\" + ($json.brief?.business_value || 'N/A') + \"</p><h2>User Story</h2><p>\" + ($json.brief?.user_story || 'N/A') + \"</p><h2>Acceptance Criteria</h2><ul>\" + ($json.brief?.acceptance_criteria || []).map(c => '<li>' + c + '</li>').join('') + \"</ul>\",\n      \"representation\": \"storage\"\n    }\n  }\n} }}",
+        "options": {}
+      },
+      "id": "confluence-1",
+      "name": "Create Confluence Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1104,
+        304
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/richizam/feature-requests/issues",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer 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"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"title\": $json.brief?.title || 'New Feature Request',\n  \"body\": \"## Summary\\n\\n\" + ($json.brief?.summary || 'N/A') + \"\\n\\n## Business Value\\n\\n\" + ($json.brief?.business_value || 'N/A'),\n  \"labels\": [\"feature-request\", $json.brief?.priority || \"P2\"]\n} }}",
+        "options": {}
+      },
+      "id": "github-1",
+      "name": "Create GitHub Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1104,
+        512
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get data from Parse DeepSeek Response\nconst parse = $('Parse DeepSeek Response').first().json;\nconst brief = parse.brief;\nconst requester = parse.requester;\n\n// Get boolean flags - these should already be true booleans from Validate Input\n// But we handle edge cases just in case\nconst approveTasks = parse.approve_tasks === true;\nconst publishDataPlan = parse.publish_data_plan === true;\nconst publishExperimentPlan = parse.publish_experiment_plan === true;\n\n// Debug log\nconsole.log('Merge Base - Raw parse flags:', { \n  approve_tasks: parse.approve_tasks, \n  publish_data_plan: parse.publish_data_plan, \n  publish_experiment_plan: parse.publish_experiment_plan \n});\nconsole.log('Merge Base - Converted flags:', { approveTasks, publishDataPlan, publishExperimentPlan });\n\n// Get all items from Wait For Both Responses (contains both Confluence and GitHub responses)\nconst incoming = $input.all();\nlet confluence = null;\nlet github = null;\n\nfor (const item of incoming) {\n  const j = item.json || {};\n  // Check if it's GitHub response (has html_url or number)\n  if (j?.html_url || j?.number) {\n    github = j;\n  }\n  // Check if it's Confluence response (has _links)\n  if (j?._links?.webui || j?._links?.base) {\n    confluence = j;\n  }\n}\n\n// Build Confluence URL\nlet confluenceUrl = null;\nif (confluence?._links?.base && confluence?._links?.webui) {\n  confluenceUrl = `${confluence._links.base}${confluence._links.webui}`;\n}\n\nreturn [{ \n  json: { \n    success: true, \n    brief, \n    requester, \n    flags: { \n      approve_tasks: approveTasks, \n      publish_data_plan: publishDataPlan, \n      publish_experiment_plan: publishExperimentPlan \n    }, \n    base_links: { \n      confluence: confluence ? { url: confluenceUrl, id: confluence.id ?? null } : null, \n      github: github ? { url: github.html_url ?? null, number: github.number ?? null } : null \n    }, \n    message: 'Base feature brief created successfully' \n  } \n}];"
+      },
+      "id": "merge-1",
+      "name": "Merge Base Responses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1408,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer sk-d9c3139ab0a84681a44f52d9f8d15b2c"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are an ML Engineering Manager. Decompose the feature into an Epic and tasks. Return JSON: epic: {title, description}, tasks: [{title, description, priority, estimated_hours}]\" },\n    { \"role\": \"user\", \"content\": ($json.brief?.title || 'Feature') + ' - ' + ($json.brief?.summary || 'No summary') }\n  ],\n  \"temperature\": 0.7,\n  \"response_format\": { \"type\": \"json_object\" }\n} }}",
+        "options": {}
+      },
+      "id": "gen-tasks",
+      "name": "Generate Task Decomposition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1600,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.item.json;\nconst base = $('Merge Base Responses').first().json;\ntry {\n  let raw = response.choices?.[0]?.message?.content ?? '';\n  raw = raw.trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();\n  const s = raw.indexOf('{'), e = raw.lastIndexOf('}');\n  if (s !== -1 && e !== -1 && e > s) raw = raw.slice(s, e + 1);\n  const plan = JSON.parse(raw);\n  if (!plan.epic || !plan.tasks) throw new Error('Invalid');\n  return [{ json: { ...base, task_plan: plan } }];\n} catch (err) {\n  return [{ json: { ...base, task_plan_error: err.message } }];\n}"
+      },
+      "id": "parse-tasks",
+      "name": "Parse Task Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1808,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "approve-check",
+              "leftValue": "={{ $json.flags.approve_tasks }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "check-approve",
+      "name": "Check Approve Tasks",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2000,
+        400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/richizam/feature-requests/issues",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer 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"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"title\": \"[EPIC] \" + ($json.task_plan?.epic?.title || 'New Epic'),\n  \"body\": ($json.task_plan?.epic?.description || 'No description') + \"\\n\\n---\\n\\nParent Feature: #\" + ($json.base_links?.github?.number || ''),\n  \"labels\": [\"epic\", \"feature-request\"]\n} }}",
+        "options": {}
+      },
+      "id": "create-epic",
+      "name": "Create Epic Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2208,
+        304
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const epicIssue = $input.first().json;\nconst base = $('Parse Task Plan').first().json;\nconst tasks = base.task_plan?.tasks || [];\nif (tasks.length === 0) return [{ json: { ...base, epic_number: epicIssue.number, epic_url: epicIssue.html_url, task_execution: { epic_created: true, child_issues_created: 0 } } }];\nreturn tasks.map((task, i) => ({ json: { ...base, epic_number: epicIssue.number, current_task: task, task_index: i + 1 } }));"
+      },
+      "id": "prep-tasks",
+      "name": "Prepare Child Tasks",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.github.com/repos/richizam/feature-requests/issues",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer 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"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"title\": $json.current_task?.title || 'Task',\n  \"body\": ($json.current_task?.description || 'No description') + \"\\n\\nEpic: #\" + ($json.epic_number || ''),\n  \"labels\": [\"task\", $json.current_task?.priority || \"P2\"]\n} }}",
+        "options": {}
+      },
+      "id": "create-child",
+      "name": "Create Child Issue",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        2608,
+        304
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get the original data with flags from Parse Task Plan\nconst base = $('Parse Task Plan').first().json;\nconst all = $input.all();\n\nif (all.length === 0) {\n  return [{ json: { ...base, task_execution: { epic_created: true, child_issues_created: 0 } } }];\n}\n\nconst first = all[0].json;\nconst children = all.map(i => ({ number: i.json.number, title: i.json.title }));\n\nreturn [{ \n  json: { \n    ...base,\n    task_execution: { \n      epic_created: true, \n      epic_number: first.epic_number || first.number, \n      child_issues_created: children.length, \n      child_issues: children \n    } \n  } \n}];"
+      },
+      "id": "agg-tasks",
+      "name": "Aggregate Task Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2800,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nreturn [{ json: { ...data, task_execution: { epic_created: false, message: \"Tasks not created (approve_tasks=false)\" } } }];"
+      },
+      "id": "skip-tasks",
+      "name": "Skip Tasks (Preview Only)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2208,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const all = $input.all();\nif (all.length === 0) return [{ json: { error: 'No data' } }];\nreturn [{ json: { success: true, ...all[0].json, message: \"Base modules complete\" } }];"
+      },
+      "id": "merge-all",
+      "name": "Merge All Modules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3008,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer sk-d9c3139ab0a84681a44f52d9f8d15b2c"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are an ML Data Engineer. Generate a Data Preparation Plan. Return JSON: data_sources: [{name, type, description}], etl_steps: [{step_number, name, description}], train_val_test_split: {strategy, train_pct, val_pct, test_pct}\" },\n    { \"role\": \"user\", \"content\": ($json.brief?.title || 'Feature') + ' - ' + ($json.brief?.summary || 'No summary') }\n  ],\n  \"temperature\": 0.7,\n  \"response_format\": { \"type\": \"json_object\" }\n} }}",
+        "options": {}
+      },
+      "id": "gen-data",
+      "name": "Generate Data Prep Plan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3200,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.item.json;\nconst base = $('Merge All Modules').first().json;\ntry {\n  let raw = resp.choices?.[0]?.message?.content ?? '';\n  raw = raw.trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();\n  const s = raw.indexOf('{'), e = raw.lastIndexOf('}');\n  if (s !== -1 && e !== -1 && e > s) raw = raw.slice(s, e + 1);\n  const plan = JSON.parse(raw);\n  if (!plan.data_sources || !plan.etl_steps) throw new Error('Invalid');\n  return [{ json: { ...base, data_plan: plan } }];\n} catch (err) {\n  return [{ json: { ...base, data_plan_error: err.message } }];\n}"
+      },
+      "id": "parse-data",
+      "name": "Parse Data Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3408,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "data-check",
+              "leftValue": "={{ $json.flags.publish_data_plan }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "check-pub-data",
+      "name": "Check Publish Data Plan",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3600,
+        400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://richi123zambrano.atlassian.net/wiki/rest/api/content",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic cmljaGkxMjN6YW1icmFub0BnbWFpbC5jb206QVRBVFQzeEZmR0YwWGk0R1hza25zQWRfRHgtclRZOVQwaFhHRndGM0FSN1hmM3RtamVnMDRUY2JNRzlseFNSdGdyNmJoNnNiZ1NLZ0VzeE1ONlJLOThkb2ZJNXlvNUNVRmlEUTczdHl2V3lqdlZhZzZQMFRKZmVFYjc1SjBpUzBUdU54YVZoVlpvelRnVXhIUUZqUG42eTAzMHAtd2hQM1lkdnEwbndXeDB5Um1aaFZYR0RrdlNBPTc2OTg0NTU2"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"type\": \"page\",\n  \"title\": \"Data Plan: \" + ($json.brief?.title || 'Untitled'),\n  \"space\": { \"key\": \"PF\" },\n  \"body\": {\n    \"storage\": {\n      \"value\": \"<h2>Data Prep Plan</h2><p>Generated plan for \" + ($json.brief?.title || 'feature') + \"</p>\",\n      \"representation\": \"storage\"\n    }\n  }\n} }}",
+        "options": {}
+      },
+      "id": "conf-data",
+      "name": "Create Confluence Data Plan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3808,
+        304
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nreturn [{ json: { ...d, data_plan_execution: { published: false, message: \"Not published (publish_data_plan=false)\" } } }];"
+      },
+      "id": "skip-data",
+      "name": "Skip Data Plan (Preview)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3808,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Receives data from either Create Confluence Data Plan or Skip Data Plan\nconst all = $input.all();\nif (all.length === 0) {\n  return [{ json: { error: 'No data from data plan module' } }];\n}\n\n// Get base data from Parse Data Plan to ensure we have flags\nconst base = $('Parse Data Plan').first().json;\nconst incoming = all[0].json;\n\n// Merge: preserve flags from base, add new properties from incoming\nreturn [{ \n  json: { \n    ...base,\n    ...incoming,\n    flags: base.flags\n  } \n}];"
+      },
+      "id": "merge-data",
+      "name": "Merge Data Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4000,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.deepseek.com/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer sk-d9c3139ab0a84681a44f52d9f8d15b2c"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"model\": \"deepseek-chat\",\n  \"messages\": [\n    { \"role\": \"system\", \"content\": \"You are an ML Research Scientist. Generate an Experiment Plan. Return JSON: baseline: {model_type, rationale}, experiments: [{experiment_id, name, hypothesis, priority}], evaluation_metrics: [{metric_name, definition}]\" },\n    { \"role\": \"user\", \"content\": ($json.brief?.title || 'Feature') + ' - ' + ($json.brief?.summary || 'No summary') }\n  ],\n  \"temperature\": 0.7,\n  \"response_format\": { \"type\": \"json_object\" }\n} }}",
+        "options": {}
+      },
+      "id": "gen-exp",
+      "name": "Generate Experiment Plan",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        4208,
+        400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "jsCode": "const resp = $input.item.json;\nconst base = $('Merge Data Results').first().json;\ntry {\n  let raw = resp.choices?.[0]?.message?.content ?? '';\n  raw = raw.trim().replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();\n  const s = raw.indexOf('{'), e = raw.lastIndexOf('}');\n  if (s !== -1 && e !== -1 && e > s) raw = raw.slice(s, e + 1);\n  const plan = JSON.parse(raw);\n  if (!plan.baseline || !plan.experiments) throw new Error('Invalid');\n  return [{ json: { ...base, experiment_plan: plan } }];\n} catch (err) {\n  return [{ json: { ...base, experiment_plan_error: err.message } }];\n}"
+      },
+      "id": "parse-exp",
+      "name": "Parse Experiment Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4400,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2,
+            "leftValue": "",
+            "caseSensitive": true,
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "id": "exp-check",
+              "leftValue": "={{ $json.flags.publish_experiment_plan }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "check-pub-exp",
+      "name": "Check Publish Experiment Plan",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4608,
+        400
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://richi123zambrano.atlassian.net/wiki/rest/api/content",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic cmljaGkxMjN6YW1icmFub0BnbWFpbC5jb206QVRBVFQzeEZmR0YwWGk0R1hza25zQWRfRHgtclRZOVQwaFhHRndGM0FSN1hmM3RtamVnMDRUY2JNRzlseFNSdGdyNmJoNnNiZ1NLZ0VzeE1ONlJLOThkb2ZJNXlvNUNVRmlEUTczdHl2V3lqdlZhZzZQMFRKZmVFYjc1SjBpUzBUdU54YVZoVlpvelRnVXhIUUZqUG42eTAzMHAtd2hQM1lkdnEwbndXeDB5Um1aaFZYR0RrdlNBPTc2OTg0NTU2"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  \"type\": \"page\",\n  \"title\": \"Experiment Report: \" + ($json.brief?.title || 'Untitled'),\n  \"space\": { \"key\": \"PF\" },\n  \"body\": {\n    \"storage\": {\n      \"value\": \"<h2>Experiment Plan & Report</h2><p>For \" + ($json.brief?.title || 'feature') + \"</p>\",\n      \"representation\": \"storage\"\n    }\n  }\n} }}",
+        "options": {}
+      },
+      "id": "conf-exp",
+      "name": "Create Confluence Experiment Report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        4800,
+        304
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const d = $input.first().json;\nreturn [{ json: { ...d, experiment_execution: { published: false, message: \"Not published (publish_experiment_plan=false)\" } } }];"
+      },
+      "id": "skip-exp",
+      "name": "Skip Experiment Plan (Preview)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Receives data from either Create Confluence Experiment Report or Skip Experiment Plan\nconst all = $input.all();\nif (all.length === 0) {\n  return [{ json: { error: 'No data from experiment module' } }];\n}\n\n// Get base data from Parse Experiment Plan to ensure we have flags\nconst base = $('Parse Experiment Plan').first().json;\nconst incoming = all[0].json;\n\n// Merge: preserve flags from base, add new properties from incoming\nreturn [{ \n  json: { \n    ...base,\n    ...incoming,\n    flags: base.flags\n  } \n}];"
+      },
+      "id": "merge-exp",
+      "name": "Merge Experiment Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5008,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "success-resp",
+      "name": "Success Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        5200,
+        400
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "wait-merge",
+      "name": "Wait For Both Responses",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        1200,
+        400
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input": {
+      "main": [
+        [
+          {
+            "node": "Check for Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check for Error": {
+      "main": [
+        [
+          {
+            "node": "Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "DeepSeek LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DeepSeek LLM": {
+      "main": [
+        [
+          {
+            "node": "Parse DeepSeek Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse DeepSeek Response": {
+      "main": [
+        [
+          {
+            "node": "Create Confluence Page",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Create GitHub Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Base Responses": {
+      "main": [
+        [
+          {
+            "node": "Generate Task Decomposition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Task Decomposition": {
+      "main": [
+        [
+          {
+            "node": "Parse Task Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Task Plan": {
+      "main": [
+        [
+          {
+            "node": "Check Approve Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Approve Tasks": {
+      "main": [
+        [
+          {
+            "node": "Create Epic Issue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Tasks (Preview Only)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Epic Issue": {
+      "main": [
+        [
+          {
+            "node": "Prepare Child Tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Child Tasks": {
+      "main": [
+        [
+          {
+            "node": "Create Child Issue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Child Issue": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Task Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Task Results": {
+      "main": [
+        [
+          {
+            "node": "Merge All Modules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Tasks (Preview Only)": {
+      "main": [
+        [
+          {
+            "node": "Merge All Modules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge All Modules": {
+      "main": [
+        [
+          {
+            "node": "Generate Data Prep Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Data Prep Plan": {
+      "main": [
+        [
+          {
+            "node": "Parse Data Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Data Plan": {
+      "main": [
+        [
+          {
+            "node": "Check Publish Data Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Publish Data Plan": {
+      "main": [
+        [
+          {
+            "node": "Create Confluence Data Plan",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Data Plan (Preview)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Confluence Data Plan": {
+      "main": [
+        [
+          {
+            "node": "Merge Data Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Data Plan (Preview)": {
+      "main": [
+        [
+          {
+            "node": "Merge Data Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Data Results": {
+      "main": [
+        [
+          {
+            "node": "Generate Experiment Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Experiment Plan": {
+      "main": [
+        [
+          {
+            "node": "Parse Experiment Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Experiment Plan": {
+      "main": [
+        [
+          {
+            "node": "Check Publish Experiment Plan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Publish Experiment Plan": {
+      "main": [
+        [
+          {
+            "node": "Create Confluence Experiment Report",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Experiment Plan (Preview)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Confluence Experiment Report": {
+      "main": [
+        [
+          {
+            "node": "Merge Experiment Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip Experiment Plan (Preview)": {
+      "main": [
+        [
+          {
+            "node": "Merge Experiment Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Experiment Results": {
+      "main": [
+        [
+          {
+            "node": "Success Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Confluence Page": {
+      "main": [
+        [
+          {
+            "node": "Wait For Both Responses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create GitHub Issue": {
+      "main": [
+        [
+          {
+            "node": "Wait For Both Responses",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Wait For Both Responses": {
+      "main": [
+        [
+          {
+            "node": "Merge Base Responses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": true
+  },
+  "versionId": "3027f1ef-750b-4bc5-838b-e6c64af68335",
+  "meta": {
+    "instanceId": "549ace93aa83511686ec1374f86e63d2b63a89de8dd1b5be167b9ac1b26bc142"
+  },
+  "id": "0oZT8yGFLqz3AOhz",
+  "tags": []
+}
